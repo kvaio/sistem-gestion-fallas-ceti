@@ -29,6 +29,16 @@ enum Prioridad {
   URGENTE
 }
 
+enum ModalidadTarifa {
+  PRECIO_FIJO
+  DESCUENTO_PORCENTUAL
+}
+
+enum OrigenAuditoria {
+  ADMINISTRATIVO
+  AUTOMATICO
+}
+
 model Usuario {
   id            String   @id @default(uuid())
   nombre        String
@@ -40,9 +50,12 @@ model Usuario {
   creadoEn      DateTime @default(now())
   actualizadoEn DateTime @updatedAt
 
-  convenio         Convenio?       @relation(fields: [convenioId], references: [id])
-  ordenesAsignadas OrdenServicio[] @relation("TecnicoAsignado")
-  ordenesRecibidas OrdenServicio[] @relation("Recepcionista")
+  convenio         Convenio?         @relation(fields: [convenioId], references: [id])
+  ordenesAsignadas OrdenServicio[]   @relation("TecnicoAsignado")
+  ordenesRecibidas OrdenServicio[]   @relation("Recepcionista")
+  sesiones         Sesion[]
+  tarifasCreadas   TarifaConvenio[]  @relation("TarifaCreadaPor")
+  cambiosAuditados AuditoriaCambio[] @relation("AuditoriaActor")
 }
 
 model Convenio {
@@ -60,8 +73,75 @@ model Convenio {
   creadoEn            DateTime @default(now())
   actualizadoEn       DateTime @updatedAt
 
-  usuarios Usuario[]
-  equipos  Equipo[]
+  usuarios        Usuario[]
+  equipos         Equipo[]
+  tarifas         TarifaConvenio[]
+  ordenesSnapshot OrdenServicio[] @relation("ConvenioAplicado")
+}
+
+/// Refresh tokens are never stored in cleartext; tokenHash is SHA-256 hex.
+model Sesion {
+  id            String    @id @default(uuid())
+  usuarioId     String
+  familiaId     String    @default(uuid())
+  tokenHash     String    @unique @db.Char(64)
+  creadoEn      DateTime  @default(now())
+  expiraEn      DateTime
+  revocadoEn    DateTime?
+  ultimoUsoEn   DateTime?
+  reemplazoDeId String?   @unique
+
+  usuario        Usuario @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  reemplazoDe    Sesion? @relation("RotacionRefresh", fields: [reemplazoDeId], references: [id], onDelete: Restrict)
+  reemplazadaPor Sesion? @relation("RotacionRefresh")
+
+  @@index([usuarioId, revocadoEn])
+  @@index([familiaId])
+  @@index([expiraEn])
+}
+
+/// Tarifas are versioned; changes create new periods instead of rewriting history.
+model TarifaConvenio {
+  id            String          @id @default(uuid())
+  convenioId    String
+  claveServicio String          @db.VarChar(100)
+  modalidad     ModalidadTarifa
+  valor         Decimal         @db.Decimal(12, 2)
+  moneda        String          @default("MXN") @db.Char(3)
+  activo        Boolean         @default(true)
+  vigenteDesde  DateTime
+  vigenteHasta  DateTime?
+  creadaEn      DateTime        @default(now())
+  creadaPorId   String
+
+  convenio        Convenio        @relation(fields: [convenioId], references: [id], onDelete: Restrict)
+  creadaPor       Usuario         @relation("TarifaCreadaPor", fields: [creadaPorId], references: [id], onDelete: Restrict)
+  ordenesSnapshot OrdenServicio[] @relation("TarifaAplicada")
+
+  @@unique([convenioId, claveServicio, vigenteDesde])
+  @@index([convenioId, claveServicio, vigenteHasta])
+  @@index([convenioId, activo])
+  @@index([creadaPorId, creadaEn])
+}
+
+/// Append-only administrative event; do not place credentials or tokens in JSON values.
+model AuditoriaCambio {
+  id                String          @id @default(uuid())
+  actorUsuarioId    String?
+  origen            OrigenAuditoria @default(ADMINISTRATIVO)
+  entidad           String          @db.VarChar(80)
+  entidadId         String          @db.VarChar(36)
+  operacion         String          @db.VarChar(50)
+  fecha             DateTime        @default(now())
+  valoresAnteriores Json?
+  valoresNuevos     Json?
+  requestId         String?         @db.VarChar(100)
+
+  actor Usuario? @relation("AuditoriaActor", fields: [actorUsuarioId], references: [id], onDelete: Restrict)
+
+  @@index([actorUsuarioId, fecha])
+  @@index([entidad, entidadId, fecha])
+  @@index([fecha])
 }
 
 model Equipo {
@@ -80,26 +160,42 @@ model Equipo {
 }
 
 model OrdenServicio {
-  id                  String       @id @default(uuid())
-  folio               String       @unique
-  equipoId            String
-  tecnicoId           String?
-  recepcionistaId     String?
-  estatus             EstatusOrden @default(RECEPCION)
-  prioridad           Prioridad    @default(MEDIA)
-  diagnostico         String?
-  reparacionRealizada String?
-  costo               Decimal      @default(0) @db.Decimal(10, 2)
-  comision            Decimal      @default(0) @db.Decimal(10, 2)
-  fechaRecepcion      DateTime     @default(now())
-  fechaEntrega        DateTime?
-  creadoEn            DateTime     @default(now())
-  actualizadoEn       DateTime     @updatedAt
+  id                             String           @id @default(uuid())
+  folio                          String           @unique
+  equipoId                       String
+  tecnicoId                      String?
+  recepcionistaId                String?
+  estatus                        EstatusOrden     @default(RECEPCION)
+  prioridad                      Prioridad        @default(MEDIA)
+  diagnostico                    String?
+  reparacionRealizada            String?
+  costo                          Decimal          @default(0) @db.Decimal(10, 2)
+  comision                       Decimal          @default(0) @db.Decimal(10, 2)
+  convenioIdAplicado             String?
+  tarifaConvenioIdAplicada       String?
+  tarifaModalidadAplicada        ModalidadTarifa?
+  tarifaValorAplicado            Decimal?         @db.Decimal(12, 2)
+  precioListaServicio            Decimal?         @db.Decimal(12, 2)
+  importeDescuento               Decimal?         @db.Decimal(12, 2)
+  servicioNeto                   Decimal?         @db.Decimal(12, 2)
+  refaccionesMaterialesImporte   Decimal?         @db.Decimal(12, 2)
+  comisionPorcentajeAplicado     Decimal?         @db.Decimal(5, 2)
+  monedaSnapshot                 String?          @db.Char(3)
+  condicionesComercialesSnapshot Json?
+  fechaRecepcion                 DateTime         @default(now())
+  fechaEntrega                   DateTime?
+  creadoEn                       DateTime         @default(now())
+  actualizadoEn                  DateTime         @updatedAt
 
-  equipo        Equipo          @relation(fields: [equipoId], references: [id])
-  tecnico       Usuario?        @relation("TecnicoAsignado", fields: [tecnicoId], references: [id])
-  recepcionista Usuario?        @relation("Recepcionista", fields: [recepcionistaId], references: [id])
-  bitacora      BitacoraOrden[]
+  equipo                 Equipo          @relation(fields: [equipoId], references: [id])
+  tecnico                Usuario?        @relation("TecnicoAsignado", fields: [tecnicoId], references: [id])
+  recepcionista          Usuario?        @relation("Recepcionista", fields: [recepcionistaId], references: [id])
+  convenioAplicado       Convenio?       @relation("ConvenioAplicado", fields: [convenioIdAplicado], references: [id], onDelete: Restrict)
+  tarifaConvenioAplicada TarifaConvenio? @relation("TarifaAplicada", fields: [tarifaConvenioIdAplicada], references: [id], onDelete: Restrict)
+  bitacora               BitacoraOrden[]
+
+  @@index([convenioIdAplicado])
+  @@index([tarifaConvenioIdAplicada])
 }
 
 model BitacoraOrden {

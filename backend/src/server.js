@@ -1,9 +1,13 @@
-﻿require("dotenv").config();
-
+const config = require("./config/env");
 const app = require("./app");
 
-const PORT = process.env.PORT || 3000;
+const server = app.listen(config.port, () => {
+    console.log(`API disponible en http://localhost:${config.port}`);
+});
 
-app.listen(PORT, () => {
-    console.log(`API disponible en http://localhost:${PORT}`);
+server.on("error", (error) => {
+    console.error(error.code === "EADDRINUSE"
+        ? `No se pudo iniciar la API: puerto ${config.port} en uso.`
+        : "No se pudo iniciar la API.");
+    process.exitCode = 1;
 });
