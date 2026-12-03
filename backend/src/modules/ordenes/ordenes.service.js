@@ -6,9 +6,34 @@ const equipoSelect = { id: true, tipo: true, marca: true, modelo: true, numeroSe
 const ordenSelect = {
     id: true, folio: true, equipoId: true, tecnicoId: true, recepcionistaId: true,
     estatus: true, prioridad: true, diagnostico: true, reparacionRealizada: true,
-    costo: true, comision: true, fechaRecepcion: true, fechaEntrega: true, creadoEn: true, actualizadoEn: true,
+    costo: true, comision: true, convenioIdAplicado: true, tarifaConvenioIdAplicada: true,
+    tarifaModalidadAplicada: true, tarifaValorAplicado: true, precioListaServicio: true,
+    importeDescuento: true, servicioNeto: true, refaccionesMaterialesImporte: true,
+    comisionPorcentajeAplicado: true, monedaSnapshot: true, condicionesComercialesSnapshot: true,
+    fechaRecepcion: true, fechaEntrega: true, creadoEn: true, actualizadoEn: true,
     equipo: { select: equipoSelect },
 };
+
+const isFinanceRole = (actor) => ["ADMIN", "GERENTE"].includes(actor.role);
+function publicOrder(order, actor) {
+    const result = { ...order, comisionCalculada: order.servicioNeto !== null && order.servicioNeto !== undefined };
+    for (const key of ["costo", "comision", "convenioIdAplicado", "tarifaConvenioIdAplicada", "tarifaModalidadAplicada", "tarifaValorAplicado", "precioListaServicio", "importeDescuento", "servicioNeto", "refaccionesMaterialesImporte", "comisionPorcentajeAplicado", "monedaSnapshot", "condicionesComercialesSnapshot"]) {
+        if (result[key] && typeof result[key].toString === "function" && !["condicionesComercialesSnapshot"].includes(key)) result[key] = result[key].toString();
+        if (!isFinanceRole(actor)) delete result[key];
+    }
+    return result;
+}
+
+function moneyCents(value) {
+    const [whole, fraction = ""] = String(value).split(".");
+    return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, "0"));
+}
+function percentageUnits(value) {
+    const [whole, fraction = ""] = String(value ?? "0").split(".");
+    return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, "0"));
+}
+function centsString(cents) { return `${cents / 100n}.${String(cents % 100n).padStart(2, "0")}`; }
+function applyPercent(cents, percent) { return (cents * percent + 5000n) / 10000n; }
 
 function assertRole(actor, roles) {
     if (!roles.includes(actor.role)) throw new HttpError(403, "ORDEN_FORBIDDEN", "No tienes permiso para consultar o administrar órdenes.");
@@ -32,18 +57,57 @@ function createOrdenesService(prisma, dependencies = {}) {
             prisma.ordenServicio.count({ where }),
             prisma.ordenServicio.findMany({ where, select: ordenSelect, orderBy: [{ fechaRecepcion: "desc" }, { id: "desc" }], skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
         ]);
-        return { ordenes, pagination: { page: query.page, pageSize: query.pageSize, total, totalPages: Math.ceil(total / query.pageSize) } };
+        return { ordenes: ordenes.map((orden) => publicOrder(orden, actor)), pagination: { page: query.page, pageSize: query.pageSize, total, totalPages: Math.ceil(total / query.pageSize) } };
     }
 
     async function create(actor, input) {
         assertRole(actor, ["ADMIN", "GERENTE", "RECEPCIONISTA"]);
         const convenioId = input.equipo.convenioId ?? null;
-        if (convenioId) {
-            const convenio = await prisma.convenio.findUnique({ where: { id: convenioId }, select: { id: true, activo: true } });
-            if (!convenio?.activo) throw new HttpError(400, "CONVENIO_INVALID", "El convenio no existe o está inactivo.");
-        }
         const folio = `OS-${now().toISOString().slice(0, 10).replaceAll("-", "")}-${randomUUID().slice(0, 8).toUpperCase()}`;
         return prisma.$transaction(async (tx) => {
+            const convenio = convenioId ? await tx.convenio.findUnique({ where: { id: convenioId }, select: { id: true, activo: true, descuentoPorcentaje: true, comisionPorcentaje: true, condicionesGarantia: true } }) : null;
+            if (convenioId && !convenio?.activo) throw new HttpError(400, "CONVENIO_INVALID", "El convenio no existe o está inactivo.");
+            let tarifa = null;
+            if (convenio && input.claveServicio && input.precioListaServicio !== undefined) {
+                const timestamp = now();
+                tarifa = await tx.tarifaConvenio.findFirst({
+                    where: { convenioId, claveServicio: input.claveServicio, activo: true, vigenteDesde: { lte: timestamp }, OR: [{ vigenteHasta: null }, { vigenteHasta: { gt: timestamp } }] },
+                    orderBy: { vigenteDesde: "desc" },
+                });
+            }
+            const commercial = {};
+            if (convenio) {
+                commercial.convenioIdAplicado = convenio.id;
+                commercial.comisionPorcentajeAplicado = convenio.comisionPorcentaje;
+                commercial.condicionesComercialesSnapshot = { convenioId: convenio.id, descuentoGeneralPorcentaje: convenio.descuentoPorcentaje.toString(), comisionPorcentaje: convenio.comisionPorcentaje.toString(), condicionesGarantia: convenio.condicionesGarantia };
+            }
+            if (input.precioListaServicio !== undefined) {
+                const lista = moneyCents(input.precioListaServicio);
+                const materiales = moneyCents(input.refaccionesMaterialesImporte ?? "0");
+                const porcentajeConvenio = convenio ? percentageUnits(convenio.descuentoPorcentaje) : 0n;
+                const porcentajeTarifa = tarifa?.modalidad === "DESCUENTO_PORCENTUAL" ? percentageUnits(tarifa.valor) : null;
+                const discount = tarifa
+                    ? (porcentajeTarifa !== null ? applyPercent(lista, porcentajeTarifa) : (lista > moneyCents(tarifa.valor) ? lista - moneyCents(tarifa.valor) : 0n))
+                    : applyPercent(lista, porcentajeConvenio);
+                const net = tarifa?.modalidad === "PRECIO_FIJO" ? moneyCents(tarifa.valor) : lista - discount;
+                const commissionRate = convenio ? percentageUnits(convenio.comisionPorcentaje) : 0n;
+                const commission = applyPercent(net, commissionRate);
+                Object.assign(commercial, {
+                    precioListaServicio: centsString(lista), importeDescuento: centsString(discount), servicioNeto: centsString(net),
+                    refaccionesMaterialesImporte: centsString(materiales), comision: centsString(commission),
+                    comisionPorcentajeAplicado: convenio?.comisionPorcentaje ?? "0.00", monedaSnapshot: "MXN",
+                    tarifaConvenioIdAplicada: tarifa?.id ?? null,
+                    tarifaModalidadAplicada: tarifa?.modalidad ?? null,
+                    tarifaValorAplicado: tarifa?.valor ?? null,
+                    condicionesComercialesSnapshot: {
+                        ...(commercial.condicionesComercialesSnapshot || {}), claveServicio: input.claveServicio,
+                        origenDescuento: tarifa ? "TARIFA_CONVENIO" : convenio ? "DESCUENTO_GENERAL_CONVENIO" : "SIN_CONVENIO",
+                        modalidadTarifa: tarifa?.modalidad ?? null, valorAplicado: tarifa?.valor?.toString() ?? (convenio ? convenio.descuentoPorcentaje.toString() : "0.00"),
+                        precioListaServicio: centsString(lista), importeDescuento: centsString(discount), servicioNeto: centsString(net),
+                        refaccionesMaterialesImporte: centsString(materiales), porcentajeComision: convenio?.comisionPorcentaje.toString() ?? "0.00", comision: centsString(commission),
+                    },
+                });
+            }
             const equipo = await tx.equipo.create({ data: {
                 tipo: input.equipo.tipo,
                 marca: input.equipo.marca ?? null,
@@ -56,9 +120,10 @@ function createOrdenesService(prisma, dependencies = {}) {
                 folio, equipoId: equipo.id, recepcionistaId: actor.userId,
                 estatus: "RECEPCION", prioridad: input.prioridad ?? "MEDIA",
                 diagnostico: input.diagnostico ?? null,
+                ...commercial,
                 bitacora: { create: { estatusAnterior: null, estatusNuevo: "RECEPCION", nota: "Orden recibida" } },
             }, select: ordenSelect });
-            return orden;
+            return publicOrder(orden, actor);
         }, { isolationLevel: "Serializable" });
     }
 
@@ -76,7 +141,7 @@ function createOrdenesService(prisma, dependencies = {}) {
                 where: { id }, data: { estatus: input.estatus, ...(input.estatus === "ENTREGA" ? { fechaEntrega: now() } : {}) }, select: ordenSelect,
             });
             await tx.bitacoraOrden.create({ data: { ordenId: id, estatusAnterior: before.estatus, estatusNuevo: input.estatus, nota: input.nota ?? null } });
-            return updated;
+            return publicOrder(updated, actor);
         }, { isolationLevel: "Serializable" });
     }
 

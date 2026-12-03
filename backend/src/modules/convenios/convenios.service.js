@@ -2,10 +2,11 @@ const HttpError = require("../../shared/httpError");
 const { recordAudit } = require("../auditoria/auditoria.service");
 
 const fields = ["id", "nombreEmpresa", "razonSocial", "rfc", "contacto", "email", "telefono", "descuentoPorcentaje", "comisionPorcentaje", "condicionesGarantia", "activo", "creadoEn", "actualizadoEn"];
-function publicConvenio(convenio) {
+function publicConvenio(convenio, includeCommission = true) {
     const result = Object.fromEntries(fields.map((field) => [field, convenio[field]]));
     result.descuentoPorcentaje = convenio.descuentoPorcentaje?.toString() ?? "0.00";
-    result.comisionPorcentaje = convenio.comisionPorcentaje?.toString() ?? "0.00";
+    if (includeCommission) result.comisionPorcentaje = convenio.comisionPorcentaje?.toString() ?? "0.00";
+    else delete result.comisionPorcentaje;
     return result;
 }
 
@@ -30,7 +31,7 @@ function createConveniosService(prisma) {
             prisma.convenio.count({ where }),
             prisma.convenio.findMany({ where, select: Object.fromEntries(fields.map((key) => [key, true])), orderBy: [{ nombreEmpresa: "asc" }, { id: "asc" }], skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
         ]);
-        return { data: rows.map(publicConvenio), pagination: { page: query.page, pageSize: query.pageSize, total, totalPages: Math.ceil(total / query.pageSize) } };
+        return { data: rows.map((row) => publicConvenio(row, !tenantOnly)), pagination: { page: query.page, pageSize: query.pageSize, total, totalPages: Math.ceil(total / query.pageSize) } };
     }
     async function get(actor, id) {
         if (actor.role === "CLIENTE_B2B") {
@@ -38,7 +39,7 @@ function createConveniosService(prisma) {
         } else assertAdminOrManager(actor);
         const convenio = await prisma.convenio.findUnique({ where: { id }, select: Object.fromEntries(fields.map((key) => [key, true])) });
         if (!convenio) throw new HttpError(404, "CONVENIO_NOT_FOUND", "Convenio no encontrado.");
-        return publicConvenio(convenio);
+        return publicConvenio(convenio, actor.role !== "CLIENTE_B2B");
     }
     async function create(actor, input, requestId) {
         assertAdminOrManager(actor);

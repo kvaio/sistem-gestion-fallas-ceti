@@ -28,7 +28,7 @@ La matriz describe permisos de Sprint 1. La validación debe cubrir tanto el rol
 | Administrar convenios, descuentos y tarifas | Sí | Sí | No | No | No |
 | Consultar convenio y tarifas | Todos | Todos | No | No | Solo propio convenio (lectura) |
 | Consultar auditoría administrativa | Sí | Sí, dentro del alcance de negocio | No | No | No |
-| Consultar equipos/órdenes | Fuera del alcance funcional del Sprint 1; Sprint 2 aplicará permisos propios | Fuera del alcance funcional del Sprint 1 | Fuera del alcance funcional del Sprint 1 | Fuera del alcance funcional del Sprint 1 | Sprint 2: solo de su convenio |
+| Consultar equipos/órdenes (Semana 7) | Sí | Sí | Solo órdenes asignadas | Sí | Solo equipos/órdenes de su convenio, lectura |
 
 Reglas obligatorias:
 
@@ -37,8 +37,8 @@ Reglas obligatorias:
 - Un GERENTE no administra cuentas ADMIN ni GERENTE. Un usuario no puede modificar a otro usuario con rol superior o equivalente fuera de la capacidad otorgada expresamente.
 - ADMIN conserva el control administrativo total, sujeto a impedir que la última cuenta ADMIN activa quede deshabilitada o sin acceso.
 - Las bajas son lógicas (`activo=false`). Desactivar un usuario revoca todas sus sesiones activas en la misma transacción o con un proceso idempotente y observable.
-- CLIENTE_B2B solo lee el convenio vinculado y, en Sprint 2, equipos/órdenes alcanzables a través de ese convenio. No se aceptará un `convenioId` confiado del cliente para decidir el ámbito; se deriva de la identidad autenticada.
-- TECNICO y RECEPCIONISTA pueden usar autenticación y su perfil en este sprint. Sus permisos operativos se definirán al diseñar Sprint 2.
+- CLIENTE_B2B solo lee el convenio vinculado y equipos/órdenes con `Equipo.convenioId` igual al convenio de la identidad autenticada. El API no acepta un convenio de alcance enviado por el cliente.
+- RECEPCIONISTA registra equipos/órdenes y consulta el listado operativo. TECNICO consulta y actualiza órdenes asignadas; ADMIN/GERENTE consultan y avanzan órdenes.
 
 ## 3. Flujos de autenticación y sesiones
 
@@ -86,9 +86,9 @@ El esquema conserva `Usuario`, `Convenio`, `Equipo`, `OrdenServicio` y `Bitacora
 
 `AuditoriaCambio`: actor (`actorUsuarioId` nullable solo para eventos automáticos), `origen` (`ADMINISTRATIVO`/`AUTOMATICO`), entidad, identificador, operación, fecha, valores anteriores/nuevos JSON y request ID opcional. Tiene FK restrictiva al actor para conservar referencias. Una restricción SQL hará obligatorio el actor para origen administrativo. `entidadId` es polimórfico y se valida desde el servicio. No guardar contraseñas, hashes, tokens ni secretos.
 
-### Snapshot comercial de órdenes futuras
+### Snapshot comercial de órdenes
 
-El esquema conserva `costo` y `comision` y agrega campos opcionales para snapshots futuros: convenio/tarifa aplicados, modalidad/valor, precio de lista, descuento, servicio neto, importe agregado de refacciones/materiales, porcentaje de comisión, moneda y JSON de condiciones. Los valores son nullable para no reinterpretar órdenes históricas. Las FK a convenio y tarifa son restrictivas; una tarifa usada no debe borrarse físicamente. En Sprint 2 se decidirán líneas detalladas si una orden cubre varios tipos de servicio. Los snapshots serán inmutables por regla de aplicación.
+El módulo de órdenes calcula y persiste snapshots al registrar una orden cuando el request contiene `claveServicio` y `precioListaServicio`: convenio/tarifa vigente, modalidad/valor, precio de lista, descuento, servicio neto, materiales, porcentaje e importe de comisión, moneda MXN y condiciones comerciales. Cambios posteriores de convenio/tarifa no recalculan la orden. La respuesta incluye comisión solo para ADMIN/GERENTE; RECEPCIONISTA/TECNICO reciben datos operativos sin importes ni porcentaje de comisión. Los importes snapshot son strings decimales.
 
 Los importes y porcentajes se representan con `Decimal`/`NUMERIC`, no `Float`; moneda inicial MXN. Se conserva `passwordHash` para Argon2id. La migración incremental contiene los `CHECK` para rangos y vigencias, integridad del hash de refresh, snapshots, auditoría y sesión, además de la restricción de exclusión indicada. Las relaciones de rotación enlazan una sesión sucesora con un único predecesor (`reemplazoDeId` único, autorrelación con FK RESTRICT); un trigger SQL comprueba mismo usuario/familia y que el predecesor esté revocado. No crear tablas de catálogo de servicios o materiales en este sprint.
 
@@ -108,7 +108,7 @@ La migración `backend/prisma/migrations/20261105101122_sprint1_auth_sessions/mi
 5. Guardar en cada orden futura porcentaje, importe y condiciones comerciales aplicados (incluyendo snapshot de la tarifa/descuento y comisión). Ningún cambio posterior recalcula una orden histórica.
 6. Usar precisión decimal definida y regla explícita de redondeo a moneda (propuesta: redondeo monetario a 2 decimales al nivel de línea y luego suma; confirmar con operación/contabilidad antes de codificar).
 
-Decisiones cerradas: moneda inicial MXN; valores monetarios y porcentajes Decimal; tarifa específica sustituye al descuento general; comisión sobre servicio neto, excluyendo refacciones/materiales; snapshots conservan lo aplicado. Catálogo y precios de lista, impuestos y materiales corresponden al Sprint 2. Redondeo exacto y tratamiento contable de ajustes/devoluciones se cerrarán al diseñar cotizaciones/órdenes.
+Decisiones cerradas: moneda inicial MXN; valores monetarios y porcentajes Decimal; tarifa específica sustituye al descuento general; comisión sobre servicio neto, excluyendo refacciones/materiales; snapshots conservan lo aplicado. El cálculo redondea a centavos con mitad hacia arriba. Aún no existe catálogo de servicios/precios de lista: el precio se recibe en el alta de orden y es un insumo provisional hasta que una fuente administrada por servidor lo reemplace. Impuestos, ajustes y devoluciones quedan pendientes.
 
 ## 6. Contratos REST
 
@@ -151,7 +151,16 @@ Alta/cambio de contraseña administrativa deberá usar invitación o contraseña
 | `PATCH /convenios/:id/tarifas/:tarifaId` | ADMIN, GERENTE | Cerrar/versionar tarifa; no sobrescribir histórico ni cambiar órdenes |
 | `GET /convenios/:id/auditoria` | ADMIN, GERENTE según alcance | Historial paginado con campos sensibles excluidos |
 
-Estados inválidos o conflicto de vigencias devuelven 409; entradas inválidas 400. El catálogo y precio de lista base se definirán antes de implementar endpoints de cálculo/cotización, que pertenecen al futuro módulo de órdenes.
+### Equipos, órdenes y portal corporativo (Semana 7)
+
+| Método/ruta | Permiso | Contrato resumido |
+|---|---|---|
+| `GET /ordenes` | ADMIN, GERENTE, RECEPCIONISTA; TECNICO solo asignadas | Listado paginado por folio/equipo/estatus; datos comerciales solo ADMIN/GERENTE |
+| `POST /ordenes` | ADMIN, GERENTE, RECEPCIONISTA | `{equipo, prioridad?, diagnostico?, claveServicio?, precioListaServicio?, refaccionesMaterialesImporte?}`; crea equipo/orden y estado RECEPCION en una transacción; devuelve folio |
+| `PUT /ordenes/:id/estatus` | ADMIN, GERENTE, RECEPCIONISTA; TECNICO solo asignadas | `{estatus, nota?}`; solo siguiente estado y bitácora en la misma transacción |
+| `GET /b2b/mis-equipos` | CLIENTE_B2B | Solo lectura; equipos y órdenes se derivan de `req.auth.convenioId`; paginado |
+
+Estados inválidos o conflicto de vigencias devuelven 409; entradas inválidas 400. El precio de lista todavía llega en el alta de orden porque el catálogo y su administración quedan pendientes; la API debe migrar a una fuente de precio controlada por servidor antes de producción.
 
 ## 7. Estructura de carpetas objetivo
 
@@ -203,18 +212,20 @@ No se define ni instala ahora un runner. En Fase 0 se inspeccionarán versiones 
 
 **Integración comercial/auditoría:** tarifa fija o porcentaje (nunca ambos); sustitución, no acumulación, del descuento general; comisión sobre servicio neto excluyendo refacciones; snapshot inmutable ante cambios posteriores; actor y before/after obligatorios para cambios administrativos; eventos automáticos identificados; atomicidad de mutación y auditoría.
 
+**Semana 7:** `backend/test/week7.test.js` cubre en memoria alta/folio, resolución de tarifas y comisión, secuencia RECEPCION→DIAGNOSTICO→REPARACION→CONTROL_CALIDAD→ENTREGA, bitácora, filtro de técnicos y alcance B2B. Es cobertura de servicio con Prisma simulado; el recorrido HTTP/Prisma real aún requiere una base aislada.
+
 **Frontend y regresión:** rutas y menús por rol; refresh tras recarga sin almacenamiento web; logout/expiración; formularios/errores; build/lint; smoke de health. Pruebas negativas de seguridad forman parte del criterio de aceptación.
 
 ## 10. Pantallas del frontend
 
 1. Inicio de sesión.
-2. Panel inicial distinto por rol y estado de sesión.
-3. Perfil y cambio de contraseña.
-4. Usuarios: lista, filtros, alta/edición, activar/desactivar; campos y roles disponibles según actor.
-5. Convenios: lista, búsqueda, alta, detalle, edición y baja lógica.
-6. Condiciones comerciales del convenio: descuento general, tarifas por tipo/modalidad, vigencias e historial. Validar exclusividad de modalidad antes de envío.
-7. Historial de auditoría de cambios relevantes, solo roles autorizados.
-8. Vista B2B de solo lectura para su propio convenio y condiciones; equipos y órdenes se incorporarán en Sprint 2.
+2. Recepción: alta de equipo/orden, folio generado y listado actualizado.
+3. Taller: listado, detalle y avance secuencial de las cinco etapas; comisión visible solo para ADMIN/GERENTE.
+4. Usuarios: lista, filtros, alta/edición y cambio de estado según permisos.
+5. Portal B2B: solo lectura de equipos y folios/estatus del convenio autenticado, con refresco manual y automático cada 30 segundos.
+6. Convenios: lista, búsqueda, alta, detalle, edición y baja lógica.
+7. Condiciones comerciales: descuento general, tarifas por tipo/modalidad, vigencias e historial.
+8. Historial de auditoría, solo roles autorizados.
 
 Las pantallas protegidas no son frontera de seguridad: toda acción se autoriza nuevamente en API.
 
@@ -232,6 +243,16 @@ Las pantallas protegidas no son frontera de seguridad: toda acción se autoriza 
 | **Fase 7: validación final del Sprint 1** | Ejecutar suite, lint/build, recorrido manual por rol, verificación de migración y documentación; registrar limitaciones y criterios de aceptación cumplidos. |
 
 Las pruebas se ejecutan después de cada implementación importante. La base de datos no se ha modificado; las pruebas unitarias usan Prisma simulado y no requieren las tablas nuevas.
+
+## Guion de demo y cierre Semana 7
+
+1. Preparar backend/frontend con orígenes CORS permitidos y una base de pruebas aislada con migraciones aplicadas; crear ADMIN por bootstrap y cuentas de RECEPCIONISTA, TECNICO asignado y CLIENTE_B2B ligado a un convenio. No usar credenciales demo en producción.
+2. Desde recepción registrar un equipo ligado al UUID de convenio, clave de servicio, precio de lista y materiales; mostrar folio y consultar la orden recién creada.
+3. Con ADMIN verificar tarifa vigente (o descuento general), servicio neto y comisión sobre servicio neto excluyendo materiales; comprobar también precio fijo y porcentaje.
+4. Desde Taller avanzar de uno en uno por DIAGNOSTICO, REPARACION, CONTROL_CALIDAD y ENTREGA; verificar fecha final, bitácora y que solo ADMIN/GERENTE vean comisión.
+5. Iniciar sesión B2B y mostrar solo equipos/folios/estatus propios; probar refresco manual y esperar el periódico. Repetir con otro convenio para validar aislamiento y confirmar que no hay acciones de escritura.
+
+Checklist de cierre: ejecutar pruebas unitarias y recorrido HTTP con DB aislada; verificar migraciones, roles y aislamiento tenant; revisar exactitud decimal, errores, refresco y datos demo; registrar resultados/limitaciones y actualizar pasos reproducibles; revisar `git status`/diff y retirar artefactos; integrar la rama revisada y eliminar ramas locales/remotas solo tras confirmar merge y respaldo del commit; registrar versión y checklist de demo.
 
 ## Estado de implementación de autenticación (Fase 2)
 

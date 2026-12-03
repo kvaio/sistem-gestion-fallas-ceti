@@ -14,7 +14,17 @@ const createOrdenSchema = z.object({
     equipo: equipoSchema,
     prioridad: z.enum(["BAJA", "MEDIA", "ALTA", "URGENTE"]).optional(),
     diagnostico: optionalText(4000),
-}).strict();
+    claveServicio: z.string().trim().min(1).max(100).optional(),
+    precioListaServicio: z.union([z.string(), z.number()]).transform((value) => String(value).trim()).refine((value) => /^\d{1,10}(?:\.\d{1,2})?$/.test(value), "Precio de lista inválido; usa hasta dos decimales.").optional(),
+    refaccionesMaterialesImporte: z.union([z.string(), z.number()]).transform((value) => String(value).trim()).refine((value) => /^\d{1,10}(?:\.\d{1,2})?$/.test(value), "Importe de materiales inválido; usa hasta dos decimales.").optional(),
+}).strict().superRefine((value, ctx) => {
+    if ((value.claveServicio === undefined) !== (value.precioListaServicio === undefined)) {
+        ctx.addIssue({ code: "custom", path: ["claveServicio"], message: "Clave de servicio y precio de lista deben enviarse juntos." });
+    }
+    if (value.refaccionesMaterialesImporte !== undefined && value.precioListaServicio === undefined) {
+        ctx.addIssue({ code: "custom", path: ["refaccionesMaterialesImporte"], message: "Los materiales requieren el precio de lista del servicio." });
+    }
+});
 
 const listOrdenesQuerySchema = z.object({
     page: z.coerce.number().int().min(1).default(1),

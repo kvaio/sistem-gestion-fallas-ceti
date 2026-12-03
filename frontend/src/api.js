@@ -55,5 +55,6 @@ export const api = {
   listOrdenes: (params = {}) => request(`/ordenes?${new URLSearchParams(params)}`),
   createOrden: (body) => request('/ordenes', { method: 'POST', body }),
   setOrdenEstatus: (id, estatus, nota) => request(`/ordenes/${id}/estatus`, { method: 'PUT', body: { estatus, ...(nota ? { nota } : {}) } }),
+  listMisEquipos: (params = {}) => request(`/b2b/mis-equipos?${new URLSearchParams(params)}`),
   listAuditoria: (params) => request(`/auditoria?${new URLSearchParams(params)}`),
 }
