@@ -1,6 +1,9 @@
 import { useState, useEffect } from 'react';
 import { api } from './api';
 
+const ESTATUS_ORDENES = ['RECEPCION', 'DIAGNOSTICO', 'REPARACION', 'CONTROL_CALIDAD', 'ENTREGA'];
+const ESTATUS_LABELS = { RECEPCION: 'Recepción', DIAGNOSTICO: 'Diagnóstico', REPARACION: 'Reparación', CONTROL_CALIDAD: 'Control de calidad', ENTREGA: 'Entrega' };
+
 const ROLE_PRESETS = {
   admin: {
     email: 'admin@omnifix.latam',
@@ -31,6 +34,12 @@ const ROLE_PRESETS = {
 export default function App() {
   const [apiConnected, setApiConnected] = useState(false);
   const [currentUser, setCurrentUser] = useState(null);
+  const [ordenes, setOrdenes] = useState([]);
+  const [selectedOrderId, setSelectedOrderId] = useState(null);
+  const [createdFolio, setCreatedFolio] = useState(null);
+  const [ordenBusy, setOrdenBusy] = useState(false);
+  const [statusNote, setStatusNote] = useState('');
+  const [ordenForm, setOrdenForm] = useState({ tipo: '', marca: '', modelo: '', numeroSerie: '', descripcion: '', prioridad: 'MEDIA', diagnostico: '' });
 
   // Estados de Login
   const [email, setEmail] = useState('');
@@ -87,6 +96,17 @@ export default function App() {
     }
   };
 
+  const fetchOrdenes = async () => {
+    try {
+      const data = await api.listOrdenes({ page: 1, pageSize: 100 });
+      setOrdenes(data.ordenes || []);
+      setApiConnected(true);
+    } catch (error) {
+      setApiConnected(false);
+      notify(error.message, 'error');
+    }
+  };
+
   const handleLoginSubmit = async (e, overrideCreds = null) => {
     if (e) e.preventDefault();
     setAuthError('');
@@ -116,11 +136,59 @@ export default function App() {
     if (user.rol === 'ADMIN' || user.rol === 'GERENTE') {
       fetchConvenios();
       fetchTarifas();
+      fetchOrdenes();
       notify(`Bienvenido ${user.nombre}. Módulo de Convenios y Tarifas cargado.`, 'success');
     } else if (user.rol === 'CLIENTE_B2B') {
       api.myConvenio().then((data) => setConvenios([data.convenio])).catch((error) => notify(error.message, 'error'));
     } else {
+      fetchOrdenes();
       notify(`Sesión iniciada como ${user.rol}`, 'success');
+    }
+  };
+
+  const handleCreateOrden = async (e) => {
+    e.preventDefault();
+    setOrdenBusy(true);
+    setCreatedFolio(null);
+    try {
+      const data = await api.createOrden({
+        equipo: {
+          tipo: ordenForm.tipo.trim(),
+          marca: ordenForm.marca.trim() || null,
+          modelo: ordenForm.modelo.trim() || null,
+          numeroSerie: ordenForm.numeroSerie.trim() || null,
+          descripcion: ordenForm.descripcion.trim() || null,
+        },
+        prioridad: ordenForm.prioridad,
+        diagnostico: ordenForm.diagnostico.trim() || null,
+      });
+      setCreatedFolio(data.orden.folio);
+      setSelectedOrderId(data.orden.id);
+      setOrdenForm({ tipo: '', marca: '', modelo: '', numeroSerie: '', descripcion: '', prioridad: 'MEDIA', diagnostico: '' });
+      await fetchOrdenes();
+      notify(`Orden registrada: ${data.orden.folio}`, 'success');
+    } catch (error) {
+      notify(error.message, 'error');
+    } finally {
+      setOrdenBusy(false);
+    }
+  };
+
+  const advanceOrder = async (orden) => {
+    const nextIndex = ESTATUS_ORDENES.indexOf(orden.estatus) + 1;
+    const nextStatus = ESTATUS_ORDENES[nextIndex];
+    if (!nextStatus) return;
+    setOrdenBusy(true);
+    try {
+      const data = await api.setOrdenEstatus(orden.id, nextStatus, statusNote.trim());
+      setOrdenes((previous) => previous.map((item) => item.id === data.orden.id ? data.orden : item));
+      setStatusNote('');
+      notify(`Orden ${orden.folio}: ${ESTATUS_LABELS[nextStatus]}`, 'success');
+    } catch (error) {
+      notify(error.message, 'error');
+      await fetchOrdenes();
+    } finally {
+      setOrdenBusy(false);
     }
   };
 
@@ -587,14 +655,52 @@ export default function App() {
         </section>
       )}
 
+      {/* PANTALLA 2: RECEPCIÓN */}
+      {currentUser?.rol === 'RECEPCIONISTA' && (
+        <section className="flex-grow bg-neutral-50 py-8">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+            <div className="bg-white border border-neutral-200 rounded-2xl p-6 shadow-sm">
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-omniblue/10 text-omniblue">Pantalla 2 · Recepción</span>
+              <h1 className="text-2xl sm:text-3xl font-bold mt-2">Registrar equipo y generar orden</h1>
+              {createdFolio && <div className="mt-5 rounded-xl border border-emerald-300 bg-emerald-50 p-4"><p className="text-xs font-bold uppercase text-emerald-800">Orden registrada correctamente</p><p className="mt-1 text-2xl font-mono font-bold text-emerald-900">Folio: {createdFolio}</p></div>}
+              <form onSubmit={handleCreateOrden} className="mt-5 grid grid-cols-1 md:grid-cols-3 gap-4">
+                <label className="text-xs font-bold">Tipo de equipo *<input required maxLength="100" value={ordenForm.tipo} onChange={(e) => setOrdenForm({ ...ordenForm, tipo: e.target.value })} className="mt-1 w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" placeholder="Laptop, teléfono…" /></label>
+                <label className="text-xs font-bold">Marca<input maxLength="100" value={ordenForm.marca} onChange={(e) => setOrdenForm({ ...ordenForm, marca: e.target.value })} className="mt-1 w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" /></label>
+                <label className="text-xs font-bold">Modelo<input maxLength="100" value={ordenForm.modelo} onChange={(e) => setOrdenForm({ ...ordenForm, modelo: e.target.value })} className="mt-1 w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" /></label>
+                <label className="text-xs font-bold">Número de serie<input maxLength="120" value={ordenForm.numeroSerie} onChange={(e) => setOrdenForm({ ...ordenForm, numeroSerie: e.target.value })} className="mt-1 w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" /></label>
+                <label className="text-xs font-bold">Prioridad<select value={ordenForm.prioridad} onChange={(e) => setOrdenForm({ ...ordenForm, prioridad: e.target.value })} className="mt-1 w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm"><option value="BAJA">Baja</option><option value="MEDIA">Media</option><option value="ALTA">Alta</option><option value="URGENTE">Urgente</option></select></label>
+                <label className="text-xs font-bold">Descripción del equipo<textarea maxLength="1000" rows="2" value={ordenForm.descripcion} onChange={(e) => setOrdenForm({ ...ordenForm, descripcion: e.target.value })} className="mt-1 w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" /></label>
+                <label className="text-xs font-bold md:col-span-2">Diagnóstico inicial<textarea maxLength="4000" rows="2" value={ordenForm.diagnostico} onChange={(e) => setOrdenForm({ ...ordenForm, diagnostico: e.target.value })} className="mt-1 w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" /></label>
+                <div className="flex items-end"><button disabled={ordenBusy} type="submit" className="px-5 py-2.5 rounded-xl bg-black text-white text-sm font-semibold disabled:opacity-50">{ordenBusy ? 'Registrando…' : 'Registrar y generar folio'}</button></div>
+              </form>
+            </div>
+            <div className="bg-white border border-neutral-200 rounded-2xl shadow-sm overflow-hidden">
+              <div className="p-5 flex items-center justify-between"><h2 className="text-lg font-bold">Órdenes recientes</h2><button onClick={fetchOrdenes} className="px-3 py-2 rounded-lg border border-neutral-300 text-sm font-semibold">Actualizar</button></div>
+              <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="bg-neutral-50 text-xs uppercase text-neutral-500"><th className="p-4">Folio</th><th className="p-4">Equipo</th><th className="p-4">Serie</th><th className="p-4">Estatus</th><th className="p-4">Recepción</th></tr></thead><tbody className="divide-y">{ordenes.map((orden) => <tr key={orden.id} className="hover:bg-neutral-50"><td className="p-4 font-mono font-bold">{orden.folio}</td><td className="p-4">{[orden.equipo?.marca, orden.equipo?.modelo, orden.equipo?.tipo].filter(Boolean).join(' ')}</td><td className="p-4">{orden.equipo?.numeroSerie || '—'}</td><td className="p-4">{ESTATUS_LABELS[orden.estatus] || orden.estatus}</td><td className="p-4">{orden.fechaRecepcion ? new Date(orden.fechaRecepcion).toLocaleString() : '—'}</td></tr>)}{ordenes.length === 0 && <tr><td colSpan="5" className="p-6 text-center text-neutral-500">No hay órdenes para mostrar.</td></tr>}</tbody></table></div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* PANTALLA 3: TALLER */}
+      {currentUser && ['ADMIN', 'GERENTE', 'TECNICO', 'RECEPCIONISTA'].includes(currentUser.rol) && (
+        <section className="flex-grow bg-neutral-50 py-8">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+            <div className="bg-white border border-neutral-200 rounded-2xl p-6 shadow-sm flex items-center justify-between gap-4"><div><span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-omniblue/10 text-omniblue">Pantalla 3 · Taller</span><h1 className="text-2xl sm:text-3xl font-bold mt-2">Órdenes de servicio</h1><p className="mt-1 text-sm text-neutral-600">{currentUser.rol === 'TECNICO' ? 'Órdenes asignadas a tu usuario.' : 'Seguimiento operativo de órdenes.'}</p></div><button onClick={fetchOrdenes} className="px-4 py-2.5 rounded-xl border border-neutral-300 text-sm font-semibold">Actualizar</button></div>
+            <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
+              <div className="lg:col-span-3 bg-white border border-neutral-200 rounded-2xl shadow-sm overflow-hidden"><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="bg-neutral-50 text-xs uppercase text-neutral-500"><th className="p-4">Folio</th><th className="p-4">Equipo</th><th className="p-4">Prioridad</th><th className="p-4">Estatus</th></tr></thead><tbody className="divide-y">{ordenes.map((orden) => <tr key={orden.id} onClick={() => setSelectedOrderId(orden.id)} className={`cursor-pointer hover:bg-neutral-50 ${selectedOrderId === orden.id ? 'bg-blue-50' : ''}`}><td className="p-4 font-mono font-bold">{orden.folio}</td><td className="p-4">{[orden.equipo?.marca, orden.equipo?.modelo, orden.equipo?.tipo].filter(Boolean).join(' ')}</td><td className="p-4">{orden.prioridad}</td><td className="p-4">{ESTATUS_LABELS[orden.estatus] || orden.estatus}</td></tr>)}{ordenes.length === 0 && <tr><td colSpan="4" className="p-6 text-center text-neutral-500">No hay órdenes asignadas o registradas.</td></tr>}</tbody></table></div></div>
+              {(() => { const selected = ordenes.find((orden) => orden.id === selectedOrderId) || ordenes[0]; const nextIndex = selected ? ESTATUS_ORDENES.indexOf(selected.estatus) + 1 : -1; const canAdvance = ['ADMIN', 'GERENTE', 'TECNICO', 'RECEPCIONISTA'].includes(currentUser.rol) && nextIndex > 0 && nextIndex < ESTATUS_ORDENES.length; return <div className="lg:col-span-2 bg-white border border-neutral-200 rounded-2xl p-6 shadow-sm">{selected ? <><p className="text-xs font-bold uppercase text-neutral-500">Detalle de orden</p><h2 className="text-2xl font-mono font-bold mt-1">{selected.folio}</h2><p className="mt-3 font-semibold">{[selected.equipo?.marca, selected.equipo?.modelo, selected.equipo?.tipo].filter(Boolean).join(' ')}</p><p className="text-sm text-neutral-600">Serie: {selected.equipo?.numeroSerie || '—'}</p><p className="mt-2 text-sm">Prioridad: <strong>{selected.prioridad}</strong></p>{selected.diagnostico && <p className="mt-2 text-sm"><strong>Diagnóstico:</strong> {selected.diagnostico}</p>}<div className="mt-5 space-y-2">{ESTATUS_ORDENES.map((estatus, index) => <div key={estatus} className={`flex items-center gap-2 text-sm ${index <= ESTATUS_ORDENES.indexOf(selected.estatus) ? 'font-semibold text-emerald-700' : 'text-neutral-400'}`}><span>{index <= ESTATUS_ORDENES.indexOf(selected.estatus) ? '●' : '○'}</span>{ESTATUS_LABELS[estatus]}</div>)}</div>{canAdvance && <div className="mt-5 space-y-3"><label className="block text-xs font-semibold">Nota de avance (opcional)<input maxLength="1000" value={statusNote} onChange={(e) => setStatusNote(e.target.value)} className="mt-1 w-full px-3 py-2 rounded-lg border border-neutral-300 text-sm" /></label><button disabled={ordenBusy} onClick={() => advanceOrder(selected)} className="w-full px-4 py-2.5 rounded-xl bg-black text-white text-sm font-semibold disabled:opacity-50">Avanzar a {ESTATUS_LABELS[ESTATUS_ORDENES[nextIndex]]}</button></div>}{!canAdvance && <p className="mt-5 text-sm text-emerald-700 font-semibold">Orden finalizada.</p>}</> : <p className="text-sm text-neutral-500">Selecciona una orden para ver el detalle.</p>}</div>; })()}
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* PANTALLA DE OTROS ROLES */}
-      {currentUser && currentUser.rol !== 'ADMIN' && currentUser.rol !== 'GERENTE' && (
+      {currentUser?.rol === 'CLIENTE_B2B' && (
         <section className="flex-grow bg-neutral-50 py-10">
           <div className="max-w-4xl mx-auto px-4 bg-white border border-neutral-200 rounded-2xl p-8 shadow-sm">
-            <h2 className="text-2xl font-bold">{currentUser.rol === 'TECNICO' ? 'Portal Técnico' : currentUser.rol === 'RECEPCIONISTA' ? 'Panel de Recepción' : 'Portal de Empresa B2B'}</h2>
+            <h2 className="text-2xl font-bold">Portal de Empresa B2B</h2>
             <p className="text-sm text-neutral-600 mt-1">Sesión activa como {currentUser.nombre} ({currentUser.rol}).</p>
-            {currentUser.rol === 'TECNICO' && <p className="mt-4 text-sm">Portal para consultar las actividades asignadas al técnico.</p>}
-            {currentUser.rol === 'RECEPCIONISTA' && <p className="mt-4 text-sm">Panel de recepción para la atención inicial de clientes y equipos.</p>}
             {currentUser.rol === 'CLIENTE_B2B' && convenios[0] && <div className="mt-5 rounded-xl bg-neutral-50 p-4"><h3 className="font-semibold">Convenio de {convenios[0].nombreEmpresa}</h3><p className="text-sm mt-1">Descuento: {convenios[0].descuentoPorcentaje}% · Comisión: {convenios[0].comisionPorcentaje}%</p></div>}
           </div>
         </section>

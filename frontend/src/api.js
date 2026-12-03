@@ -52,5 +52,8 @@ export const api = {
   createTarifa: (body) => request('/tarifas', { method: 'POST', body }),
   updateTarifa: (id, body) => request(`/tarifas/${id}`, { method: 'PATCH', body }),
   setTarifaStatus: (id, activo) => request(`/tarifas/${id}/status`, { method: 'PATCH', body: { activo } }),
+  listOrdenes: (params = {}) => request(`/ordenes?${new URLSearchParams(params)}`),
+  createOrden: (body) => request('/ordenes', { method: 'POST', body }),
+  setOrdenEstatus: (id, estatus, nota) => request(`/ordenes/${id}/estatus`, { method: 'PUT', body: { estatus, ...(nota ? { nota } : {}) } }),
   listAuditoria: (params) => request(`/auditoria?${new URLSearchParams(params)}`),
 }
