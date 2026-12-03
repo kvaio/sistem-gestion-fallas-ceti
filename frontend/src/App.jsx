@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react';
-
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001/api';
+import { api } from './api';
 
 const ROLE_PRESETS = {
   admin: {
@@ -29,33 +28,9 @@ const ROLE_PRESETS = {
   },
 };
 
-const FALLBACK_CONVENIOS = [
-  {
-    id: 'demo-1',
-    nombreEmpresa: 'Logística Integral Occidente S.A.',
-    rfc: 'LIO190822KL4',
-    email: 'ti@logisticaoccidente.mx',
-    descuentoPorcentaje: 20,
-    comisionPorcentaje: 5,
-    condicionesGarantia: '120 días en hardware y mano de obra. Atención prioritaria SLA 12h.',
-    activo: true,
-  },
-  {
-    id: 'demo-2',
-    nombreEmpresa: 'FinTech Solutions LATAM',
-    rfc: 'FSL2103109P1',
-    email: 'soporte.it@fintechlatam.io',
-    descuentoPorcentaje: 15,
-    comisionPorcentaje: 4.5,
-    condicionesGarantia: '90 días de garantía total + equipo de respaldo en reparaciones > 48h.',
-    activo: true,
-  },
-];
-
 export default function App() {
   const [apiConnected, setApiConnected] = useState(false);
   const [currentUser, setCurrentUser] = useState(null);
-  const [authToken, setAuthToken] = useState(null);
 
   // Estados de Login
   const [email, setEmail] = useState('');
@@ -65,7 +40,10 @@ export default function App() {
   const [authError, setAuthError] = useState('');
 
   // Estados de Convenios (Pantalla 4)
-  const [convenios, setConvenios] = useState(FALLBACK_CONVENIOS);
+  const [convenios, setConvenios] = useState([]);
+  const [tarifas, setTarifas] = useState([]);
+  const [convenioIdTarifa, setConvenioIdTarifa] = useState('');
+  const [tarifaForm, setTarifaForm] = useState({ claveServicio: '', modalidad: 'PRECIO_FIJO', valor: '', vigenteDesde: new Date().toISOString().slice(0, 16), vigenteHasta: '' });
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('TODOS');
   const [modalOpen, setModalOpen] = useState(false);
@@ -87,27 +65,25 @@ export default function App() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  // Verificar salud del backend al cargar
-  useEffect(() => {
-    fetch(`${API_BASE_URL}/health`)
-      .then((res) => {
-        if (res.ok) setApiConnected(true);
-      })
-      .catch(() => setApiConnected(false));
-  }, []);
-
   const fetchConvenios = async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/convenios`, {
-        headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
-      });
-      const json = await res.json();
-      if (res.ok && json.success && Array.isArray(json.data)) {
-        setConvenios(json.data);
-        setApiConnected(true);
-      }
-    } catch {
+      const data = await api.listConvenios({ page: 1, pageSize: 100 });
+      setConvenios(data.convenios || []);
+      setApiConnected(true);
+    } catch (error) {
       setApiConnected(false);
+      notify(error.message, 'error');
+    }
+  };
+
+  const fetchTarifas = async () => {
+    try {
+      const data = await api.listTarifas({ page: 1, pageSize: 100 });
+      setTarifas(data.tarifas || []);
+      setApiConnected(true);
+    } catch (error) {
+      setApiConnected(false);
+      notify(error.message, 'error');
     }
   };
 
@@ -124,46 +100,25 @@ export default function App() {
 
     setLoadingLogin(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: loginEmail, password: loginPassword }),
-      });
-      const data = await res.json();
-
-      if (!res.ok) {
-        setAuthError(data.message || 'Credenciales incorrectas (401)');
-        setLoadingLogin(false);
-        return;
-      }
-
+      const data = await api.login(loginEmail, loginPassword);
       setApiConnected(true);
-      completeLogin(data.user, data.token);
-    } catch {
-      // Fallback local si el backend está apagado
+      completeLogin(data.user, data.accessToken);
+    } catch (error) {
       setApiConnected(false);
-      const matched = Object.values(ROLE_PRESETS).find(
-        (p) => p.email.toLowerCase() === loginEmail.toLowerCase() && p.password === loginPassword
-      );
-      if (!matched) {
-        setAuthError('Usuario o contraseña incorrectos (Modo Demo). Usa los botones rápidos.');
-        setLoadingLogin(false);
-        return;
-      }
-      completeLogin(
-        { email: matched.email, rol: matched.rol, nombre: matched.nombre },
-        'mock-jwt-token-2026'
-      );
+      setAuthError(error.message);
+      setLoadingLogin(false);
     }
   };
 
-  const completeLogin = (user, token) => {
+  const completeLogin = (user) => {
     setLoadingLogin(false);
     setCurrentUser(user);
-    setAuthToken(token);
     if (user.rol === 'ADMIN' || user.rol === 'GERENTE') {
       fetchConvenios();
-      notify(`Bienvenido ${user.nombre}. Módulo de Convenios cargado.`, 'success');
+      fetchTarifas();
+      notify(`Bienvenido ${user.nombre}. Módulo de Convenios y Tarifas cargado.`, 'success');
+    } else if (user.rol === 'CLIENTE_B2B') {
+      api.myConvenio().then((data) => setConvenios([data.convenio])).catch((error) => notify(error.message, 'error'));
     } else {
       notify(`Sesión iniciada como ${user.rol}`, 'success');
     }
@@ -217,62 +172,44 @@ export default function App() {
 
     const payload = {
       ...formData,
+      nombreEmpresa: formData.nombreEmpresa.trim(),
       rfc: formData.rfc.trim().toUpperCase() || null,
-      descuentoPorcentaje: Number(formData.descuentoPorcentaje),
-      comisionPorcentaje: Number(formData.comisionPorcentaje),
+      email: formData.email.trim() || null,
+      descuentoPorcentaje: String(formData.descuentoPorcentaje),
+      comisionPorcentaje: String(formData.comisionPorcentaje),
+      condicionesGarantia: formData.condicionesGarantia.trim() || null,
     };
-
+    delete payload.activo;
     try {
-      const url = editingId ? `${API_BASE_URL}/convenios/${editingId}` : `${API_BASE_URL}/convenios`;
-      const method = editingId ? 'PUT' : 'POST';
-
-      const res = await fetch(url, {
-        method,
-        headers: {
-          'Content-Type': 'application/json',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify(payload),
-      });
-
-      const json = await res.json();
-      if (!res.ok) {
-        notify(json.message || 'Error al guardar en PostgreSQL', 'error');
-        return;
-      }
-
+      if (editingId) await api.updateConvenio(editingId, payload);
+      else await api.createConvenio(payload);
       await fetchConvenios();
       setModalOpen(false);
-      notify(editingId ? 'Convenio actualizado en PostgreSQL.' : 'Convenio creado en PostgreSQL.', 'success');
-    } catch {
-      // Fallback en memoria si el servidor no responde
-      if (editingId) {
-        setConvenios((prev) => prev.map((c) => (c.id === editingId ? { ...c, ...payload } : c)));
-      } else {
-        setConvenios((prev) => [{ id: `local-${Date.now()}`, ...payload }, ...prev]);
-      }
-      setModalOpen(false);
-      notify('Guardado localmente (Backend desconectado).', 'info');
+      notify(editingId ? 'Convenio actualizado.' : 'Convenio creado.', 'success');
+    } catch (error) {
+      notify(error.message, 'error');
     }
   };
 
   const toggleStatus = async (item) => {
     const updated = { activo: !item.activo };
     try {
-      const res = await fetch(`${API_BASE_URL}/convenios/${item.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updated),
-      });
-      if (res.ok) {
-        await fetchConvenios();
-        notify(`Estatus actualizado para ${item.nombreEmpresa}`, 'info');
-        return;
-      }
-    } catch {
-      // Fallback local
+      await api.setConvenioStatus(item.id, updated.activo);
+      await fetchConvenios();
+      notify(`Estatus actualizado para ${item.nombreEmpresa}`, 'info');
+    } catch (error) {
+      notify(error.message, 'error');
     }
-    setConvenios((prev) => prev.map((c) => (c.id === item.id ? { ...c, ...updated } : c)));
+  };
+
+  const handleCreateTarifa = async (e) => {
+    e.preventDefault();
+    try {
+      await api.createTarifa({ convenioId: convenioIdTarifa, claveServicio: tarifaForm.claveServicio.trim(), modalidad: tarifaForm.modalidad, valor: String(tarifaForm.valor), moneda: 'MXN', vigenteDesde: new Date(tarifaForm.vigenteDesde).toISOString(), vigenteHasta: tarifaForm.vigenteHasta ? new Date(tarifaForm.vigenteHasta).toISOString() : null });
+      await fetchTarifas();
+      notify('Tarifa creada.', 'success');
+      setTarifaForm({ ...tarifaForm, claveServicio: '', valor: '' });
+    } catch (error) { notify(error.message, 'error'); }
   };
 
   // Filtrado de tabla
@@ -306,7 +243,7 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div className="flex items-center space-x-4">
             <button
-              onClick={() => setCurrentUser(null)}
+              onClick={() => { api.logout().catch((error) => notify(error.message, 'error')).finally(() => setCurrentUser(null)); }}
               className="text-xl sm:text-2xl font-bold tracking-tight text-white flex items-center gap-2"
             >
               <span>OMNIFIX</span>
@@ -346,10 +283,7 @@ export default function App() {
                   <span>{currentUser.email} ({currentUser.rol})</span>
                 </div>
                 <button
-                  onClick={() => {
-                    setCurrentUser(null);
-                    setAuthToken(null);
-                  }}
+                  onClick={() => api.logout().catch((error) => notify(error.message, 'error')).finally(() => setCurrentUser(null))}
                   className="px-4 py-2 rounded-full text-sm font-semibold bg-red-600 text-white hover:bg-red-700 flex items-center gap-2"
                 >
                   <i className="fa-solid fa-right-from-bracket"></i>
@@ -551,6 +485,23 @@ export default function App() {
               </div>
             </div>
 
+            <div className="bg-white border border-neutral-200 rounded-2xl p-5 space-y-4">
+              <h2 className="text-lg font-bold">Tarifas</h2>
+              <form onSubmit={handleCreateTarifa} className="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
+                <label className="text-xs font-semibold">Convenio
+                  <select required value={convenioIdTarifa} onChange={(e) => setConvenioIdTarifa(e.target.value)} className="mt-1 w-full px-3 py-2 rounded-lg border border-neutral-300">
+                    <option value="">Seleccionar empresa</option>{convenios.map((c) => <option key={c.id} value={c.id}>{c.nombreEmpresa}</option>)}
+                  </select>
+                </label>
+                <label className="text-xs font-semibold">Clave de servicio<input required maxLength="100" value={tarifaForm.claveServicio} onChange={(e) => setTarifaForm({ ...tarifaForm, claveServicio: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg border border-neutral-300" /></label>
+                <label className="text-xs font-semibold">Modalidad<select value={tarifaForm.modalidad} onChange={(e) => setTarifaForm({ ...tarifaForm, modalidad: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg border border-neutral-300"><option value="PRECIO_FIJO">Precio fijo (MXN)</option><option value="DESCUENTO_PORCENTUAL">Descuento (%)</option></select></label>
+                <label className="text-xs font-semibold">Valor<input required type="number" min="0" max={tarifaForm.modalidad === 'DESCUENTO_PORCENTUAL' ? '100' : undefined} step="0.01" value={tarifaForm.valor} onChange={(e) => setTarifaForm({ ...tarifaForm, valor: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg border border-neutral-300" /></label>
+                <label className="text-xs font-semibold">Vigente desde<input required type="datetime-local" value={tarifaForm.vigenteDesde} onChange={(e) => setTarifaForm({ ...tarifaForm, vigenteDesde: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg border border-neutral-300" /></label>
+                <button type="submit" className="px-4 py-2.5 rounded-xl bg-black text-white text-sm font-semibold">Crear tarifa</button>
+              </form>
+              <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="text-xs uppercase text-neutral-500"><th className="p-2">Servicio</th><th className="p-2">Convenio</th><th className="p-2">Modalidad</th><th className="p-2">Valor</th><th className="p-2">Vigencia</th></tr></thead><tbody className="divide-y">{tarifas.map((t) => <tr key={t.id}><td className="p-2">{t.claveServicio}</td><td className="p-2">{convenios.find((c) => c.id === t.convenioId)?.nombreEmpresa || t.convenioId}</td><td className="p-2">{t.modalidad}</td><td className="p-2">{t.valor} {t.moneda || 'MXN'}</td><td className="p-2">{new Date(t.vigenteDesde).toLocaleDateString()} – {t.vigenteHasta ? new Date(t.vigenteHasta).toLocaleDateString() : 'Sin vencimiento'}</td></tr>)}</tbody></table></div>
+            </div>
+
             {/* TABLA */}
             <div className="bg-white border border-neutral-200 rounded-2xl shadow-sm overflow-hidden">
               <div className="p-5 border-b border-neutral-200 flex flex-col sm:flex-row justify-between gap-4">
@@ -640,14 +591,11 @@ export default function App() {
       {currentUser && currentUser.rol !== 'ADMIN' && currentUser.rol !== 'GERENTE' && (
         <section className="flex-grow bg-neutral-50 py-10">
           <div className="max-w-4xl mx-auto px-4 bg-white border border-neutral-200 rounded-2xl p-8 shadow-sm">
-            <h2 className="text-2xl font-bold">Panel Operativo · {currentUser.rol}</h2>
-            <p className="text-sm text-neutral-600 mt-1">Sesión activa como {currentUser.nombre}.</p>
-            <button
-              onClick={() => selectPreset('admin', true)}
-              className="mt-6 px-4 py-2.5 rounded-xl bg-black text-white text-xs font-semibold"
-            >
-              Cambiar a vista Admin (Pantalla 4)
-            </button>
+            <h2 className="text-2xl font-bold">{currentUser.rol === 'TECNICO' ? 'Portal Técnico' : currentUser.rol === 'RECEPCIONISTA' ? 'Panel de Recepción' : 'Portal de Empresa B2B'}</h2>
+            <p className="text-sm text-neutral-600 mt-1">Sesión activa como {currentUser.nombre} ({currentUser.rol}).</p>
+            {currentUser.rol === 'TECNICO' && <p className="mt-4 text-sm">Portal para consultar las actividades asignadas al técnico.</p>}
+            {currentUser.rol === 'RECEPCIONISTA' && <p className="mt-4 text-sm">Panel de recepción para la atención inicial de clientes y equipos.</p>}
+            {currentUser.rol === 'CLIENTE_B2B' && convenios[0] && <div className="mt-5 rounded-xl bg-neutral-50 p-4"><h3 className="font-semibold">Convenio de {convenios[0].nombreEmpresa}</h3><p className="text-sm mt-1">Descuento: {convenios[0].descuentoPorcentaje}% · Comisión: {convenios[0].comisionPorcentaje}%</p></div>}
           </div>
         </section>
       )}
