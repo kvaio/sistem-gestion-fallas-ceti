@@ -1,0 +1,32 @@
+const { z } = require("zod");
+
+const optionalText = (max) => z.string().trim().max(max).nullable().optional();
+const equipoSchema = z.object({
+    tipo: z.string().trim().min(1).max(100),
+    marca: optionalText(100),
+    modelo: optionalText(100),
+    numeroSerie: optionalText(120),
+    descripcion: optionalText(1000),
+    convenioId: z.uuid().nullable().optional(),
+}).strict();
+
+const createOrdenSchema = z.object({
+    equipo: equipoSchema,
+    prioridad: z.enum(["BAJA", "MEDIA", "ALTA", "URGENTE"]).optional(),
+    diagnostico: optionalText(4000),
+}).strict();
+
+const listOrdenesQuerySchema = z.object({
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(20),
+    q: z.string().trim().max(120).default(""),
+    estatus: z.enum(["RECEPCION", "DIAGNOSTICO", "REPARACION", "CONTROL_CALIDAD", "ENTREGA"]).optional(),
+}).strict();
+
+const idParamsSchema = z.object({ id: z.uuid() }).strict();
+const updateEstatusSchema = z.object({
+    estatus: z.enum(["RECEPCION", "DIAGNOSTICO", "REPARACION", "CONTROL_CALIDAD", "ENTREGA"]),
+    nota: optionalText(1000),
+}).strict();
+
+module.exports = { createOrdenSchema, idParamsSchema, listOrdenesQuerySchema, updateEstatusSchema };

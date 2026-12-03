@@ -10,6 +10,8 @@ const userRoutes = require("./modules/users/users.routes");
 const convenioRoutes = require("./modules/convenios/convenios.routes");
 const tarifaRoutes = require("./modules/tarifas/tarifas.routes");
 const auditRoutes = require("./modules/auditoria/auditoria.routes");
+const ordenesRoutes = require("./modules/ordenes/ordenes.routes");
+const b2bRoutes = require("./modules/b2b/b2b.routes");
 
 const app = express();
 
@@ -34,6 +36,8 @@ app.use("/api/v1/users", userRoutes);
 app.use("/api/v1/convenios", convenioRoutes);
 app.use("/api/v1/tarifas", tarifaRoutes);
 app.use("/api/v1/auditoria", auditRoutes);
+app.use("/api/v1/ordenes", ordenesRoutes);
+app.use("/api/v1/b2b", b2bRoutes);
 app.use(notFoundHandler);
 app.use(errorHandler);
 
